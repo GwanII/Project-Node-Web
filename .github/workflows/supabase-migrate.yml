@@ -18,7 +18,11 @@ jobs:
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          # 2026-11-24 성빈 수정 — 원래: version: latest
+          # latest 가 3.x 를 받아오기 시작했다(지금은 3.3.0). 3.x 부터 db push 의
+          # 기본 대상이 "연결된 프로젝트" 에서 "로컬 스택" 으로 바뀌어서, 아래
+          # Push migrations 가 127.0.0.1:54322 에 붙으려다 ECONNREFUSED 로 죽었다.
+          version: 2.122.0
 
       - name: Pick project (dev vs production) by branch
         id: target
@@ -38,7 +42,11 @@ jobs:
           SUPABASE_DB_PASSWORD: ${{ steps.target.outputs.db_password }}
 
       - name: Push migrations
-        run: supabase db push
+        # 2026-11-24 성빈 수정 — 원래: supabase db push
+        # 연결된(linked) 원격 프로젝트에 적용하라고 못 박는다. 위에서 버전을
+        # 고정했으니 당장은 없어도 되지만, 나중에 CLI 를 올릴 때 같은 이유로
+        # 또 죽는 일은 없어진다.
+        run: supabase db push --linked
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ steps.target.outputs.db_password }}
