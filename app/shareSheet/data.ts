@@ -410,6 +410,46 @@ function documentToRow(doc: SheetDocument, updatedAt: string): DocumentRow {
   };
 }
 
+/**
+ * project_id 칼럼이 없는 DB 에서도 문서가 저장되게 한다.
+ *
+ * documents 에 project_id 를 더하는 마이그레이션이 아직 적용되지 않은 DB 가 있다.
+ * 그런 DB 에 project_id 를 보내면 저장 자체가 실패한다. 그러면 실시간 편집은
+ * 되는데 새로고침하면 내용이 날아간다. 그래서 "그런 칼럼 없다"는 오류가 오면
+ * 그 칸만 빼고 한 번 더 시도한다.
+ *
+ * 프로젝트 구분은 문서 id(`<프로젝트id>:sheet`)로 이미 되어 있으므로, 이 칸이
+ * 빠져도 프로젝트끼리 내용이 섞이지는 않는다. 칼럼이 생기면 첫 시도가 그냥
+ * 성공하니, 마이그레이션이 적용된 뒤에 이 코드를 되돌릴 필요는 없다.
+ */
+function shouldRetryWithoutProjectId(
+  error: { code?: string; message?: string } | null,
+  row: DocumentRow
+): boolean {
+  if (!error || row.project_id === undefined) return false;
+  // PostgREST 는 없는 칼럼을 보내면 PGRST204 를 준다.
+  // project_id 를 짚은 오류만 다시 시도한다. 다른 오류에 휩쓸리면 안 된다.
+  return error.code === "PGRST204" && (error.message ?? "").includes("project_id");
+}
+
+function stripProjectId(row: DocumentRow): DocumentRow {
+  const copy = { ...row };
+  delete copy.project_id;
+  return copy;
+}
+
+async function insertDocumentRow(row: DocumentRow) {
+  const first = await supabase.from("documents").insert(row);
+  if (!shouldRetryWithoutProjectId(first.error, row)) return first;
+  return supabase.from("documents").insert(stripProjectId(row));
+}
+
+async function upsertDocumentRow(row: DocumentRow) {
+  const first = await supabase.from("documents").upsert(row, { onConflict: "id" });
+  if (!shouldRetryWithoutProjectId(first.error, row)) return first;
+  return supabase.from("documents").upsert(stripProjectId(row), { onConflict: "id" });
+}
+
 // ---------------------------------------------------------------------------
 // 문서
 // ---------------------------------------------------------------------------
@@ -448,9 +488,9 @@ export async function loadDocument(
   if (data) return rowToDocument(data as DocumentRow);
 
   // 처음 여는 경우: 기본 문서를 만들어 둔다.
-  const { error: insertError } = await supabase
-    .from("documents")
-    .insert(documentToRow(fallback, fallback.updatedAt));
+  const { error: insertError } = await insertDocumentRow(
+    documentToRow(fallback, fallback.updatedAt)
+  );
 
   if (insertError) {
     console.error("[shareSheet] 기본 문서 생성 실패:", insertError.message);
@@ -465,9 +505,7 @@ export async function loadDocument(
 export async function saveDocument(doc: SheetDocument): Promise<SheetDocument> {
   const updatedAt = new Date().toISOString();
 
-  const { error } = await supabase
-    .from("documents")
-    .upsert(documentToRow(doc, updatedAt), { onConflict: "id" });
+  const { error } = await upsertDocumentRow(documentToRow(doc, updatedAt));
 
   if (error) {
     console.error("[shareSheet] 문서 저장 실패:", error.message);
