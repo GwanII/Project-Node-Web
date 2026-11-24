@@ -57,13 +57,13 @@ function ShareSheetInner() {
   const [me, setMe] = useState<MyIdentity | null>(null);
   useEffect(() => {
     let alive = true;
-    getMyIdentity().then((found) => {
+    getMyIdentity(projectId).then((found) => {
       if (alive) setMe(found);
     });
     return () => {
       alive = false;
     };
-  }, []);
+  }, [projectId]);
 
   const myName = me?.name ?? null;
 
