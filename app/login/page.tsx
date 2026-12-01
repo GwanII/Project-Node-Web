@@ -3,10 +3,30 @@
 import { useEffect, useState, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Eye, EyeOff } from "lucide-react";
+import {
+  Eye,
+  EyeOff,
+  FileText,
+  CalendarDays,
+  Sparkles,
+  Check,
+} from "lucide-react";
 import { supabase } from "@/src/lib/supabase";
 
-const REMEMBERED_EMAIL_KEY = "cobalthub_remembered_email";
+
+// 함께 작업 중인 사람의 커서 (장식용 — 이름은 표시하지 않음)
+function MiniCursor({ className, color }: { className?: string; color: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className={`h-[22px] w-[22px] drop-shadow-[0_2px_5px_rgba(0,0,0,0.25)] ${className ?? ""}`}
+      fill={color}
+      aria-hidden
+    >
+      <path d="M5 2l14 9-6 1.5L10 20z" stroke="#fff" strokeWidth="1.4" />
+    </svg>
+  );
+}
 
 function LoginPageInner() {
   const [email, setEmail] = useState("");
@@ -27,8 +47,24 @@ function LoginPageInner() {
   const [otpSent, setOtpSent] = useState(false);
   const [phoneLoading, setPhoneLoading] = useState(false);
 
+  // 왼쪽 소개 패널에 표시할 가입자 수 (RPC 로 숫자만 가져옴)
+  const [userCount, setUserCount] = useState<number | null>(null);
+
   const router = useRouter();
   const searchParams = useSearchParams();
+
+  useEffect(() => {
+    const fetchUserCount = async () => {
+      const { data, error } = await supabase.rpc("user_count");
+      if (error) {
+        console.warn("가입자 수 불러오기 실패:", error.message);
+        return;
+      }
+      if (typeof data === "number") setUserCount(data);
+    };
+
+    fetchUserCount();
+  }, []);
 
   const isLoginDisabled =
     loading || email.trim() === "" || password.trim() === "";
@@ -307,18 +343,139 @@ function LoginPageInner() {
   return (
     <main className="flex min-h-screen">
       {/* 왼쪽 소개 영역 */}
-      <section className="w-3/5 bg-blue-300">
-        <div className="p-6">
-          <img
-            src="/logo/cobalt-hub-logo.svg"
-            alt="cobalt-hub-logo"
-            className="h-auto w-[280px]"
-          />
+      <section className="relative hidden w-3/5 overflow-hidden bg-gradient-to-br from-[#8E9BFF] via-[#7388FF] to-[#5566D8] lg:block">
+        {/* 애니메이션 정의 */}
+        <style
+          dangerouslySetInnerHTML={{
+            __html: `
+@keyframes ch-bob1 {0%,100%{transform:translateY(0) rotate(-4deg)}50%{transform:translateY(-14px) rotate(-4deg)}}
+@keyframes ch-bob2 {0%,100%{transform:translateY(0) rotate(3deg)}50%{transform:translateY(12px) rotate(3deg)}}
+@keyframes ch-bob3 {0%,100%{transform:translateY(0) rotate(-2deg)}50%{transform:translateY(-10px) rotate(-2deg)}}
+@keyframes ch-drift1{0%,100%{transform:translate(0,0)}33%{transform:translate(22px,-16px)}66%{transform:translate(-14px,12px)}}
+@keyframes ch-drift2{0%,100%{transform:translate(0,0)}33%{transform:translate(-18px,14px)}66%{transform:translate(16px,-10px)}}
+@keyframes ch-blink {50%{opacity:0}}
+@keyframes ch-pulse {70%{box-shadow:0 0 0 7px rgba(74,222,128,0)}100%{box-shadow:0 0 0 0 rgba(74,222,128,0)}}
+.ch-f1{animation:ch-bob1 7s ease-in-out infinite}
+.ch-f2{animation:ch-bob2 8s ease-in-out infinite}
+.ch-f3{animation:ch-bob3 9s ease-in-out infinite}
+.ch-c1{animation:ch-drift1 11s ease-in-out infinite}
+.ch-c2{animation:ch-drift2 13s ease-in-out infinite}
+.ch-caret{animation:ch-blink 1.1s steps(1) infinite}
+.ch-live{box-shadow:0 0 0 0 rgba(74,222,128,.7);animation:ch-pulse 2s infinite}
+@media (prefers-reduced-motion: reduce){
+  .ch-f1,.ch-f2,.ch-f3,.ch-c1,.ch-c2,.ch-caret,.ch-live{animation:none}
+}`,
+          }}
+        />
+
+        {/* 배경 — 빛 번짐 */}
+        <div aria-hidden className="pointer-events-none absolute -left-28 -top-28 h-[26rem] w-[26rem] rounded-full bg-white/20 blur-[70px]" />
+        <div aria-hidden className="pointer-events-none absolute -bottom-36 -right-20 h-[30rem] w-[30rem] rounded-full bg-[#C7D2FE]/30 blur-[70px]" />
+
+        {/* 배경 — 점 격자 */}
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 opacity-[0.18]"
+          style={{
+            backgroundImage: "radial-gradient(rgba(255,255,255,.9) 1px, transparent 1px)",
+            backgroundSize: "26px 26px",
+            WebkitMaskImage: "radial-gradient(120% 90% at 20% 40%, #000 25%, transparent 75%)",
+            maskImage: "radial-gradient(120% 90% at 20% 40%, #000 25%, transparent 75%)",
+          }}
+        />
+
+        {/* 떠다니는 카드 */}
+        <div aria-hidden className="pointer-events-none absolute inset-0 z-[2]">
+          {/* 회의록 */}
+          <div className="ch-f1 absolute right-[6%] top-[13%] w-[296px] rounded-[18px] border border-white/30 bg-white/[0.16] p-5 shadow-[0_18px_40px_rgba(40,50,130,0.22)] backdrop-blur-md">
+            <p className="mb-3.5 flex items-center gap-2 text-[13px] font-bold text-white/95">
+              <FileText size={16} /> 3주차 회의록
+            </p>
+            <div className="mb-[9px] h-[9px] w-full rounded bg-white/40" />
+            <div className="mb-[9px] h-[9px] w-[88%] rounded bg-white/40" />
+            <div className="inline-block h-[9px] w-[62%] rounded bg-white/40" />
+            <span className="ch-caret ml-1 inline-block h-[14px] w-[2px] align-[-2px] bg-white" />
+          </div>
+
+          {/* 할 일 */}
+          <div className="ch-f2 absolute right-[19%] top-[59%] w-[268px] rounded-[18px] border border-white/30 bg-white/[0.16] p-5 shadow-[0_18px_40px_rgba(40,50,130,0.22)] backdrop-blur-md">
+            <p className="mb-3.5 flex items-center gap-2 text-[13px] font-bold text-white/95">
+              <CalendarDays size={16} /> 이번 주 할 일
+            </p>
+            <div className="mb-3 flex items-center gap-2.5 text-sm text-white">
+              <span className="flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-[5px] border-2 border-white bg-white">
+                <Check size={12} strokeWidth={3} className="text-[#5566D8]" />
+              </span>
+              <span className="text-white/60 line-through">프로토타입 시연</span>
+            </div>
+            <div className="flex items-center gap-2.5 text-sm text-white">
+              <span className="h-[17px] w-[17px] shrink-0 rounded-[5px] border-2 border-white/70" />
+              <span>기획서 최종 검토</span>
+            </div>
+          </div>
+
+          {/* AI 리포트 */}
+          <div className="ch-f3 absolute bottom-[11%] right-[7%] w-[240px] rounded-[18px] border border-white/30 bg-white/[0.16] p-5 shadow-[0_18px_40px_rgba(40,50,130,0.22)] backdrop-blur-md">
+            <p className="mb-3.5 flex items-center gap-2 text-[13px] font-bold text-white/95">
+              <Sparkles size={16} /> AI 성과 리포트
+            </p>
+            <div className="flex items-center gap-3.5">
+              <div
+                className="flex h-[66px] w-[66px] shrink-0 items-center justify-center rounded-full"
+                style={{ background: "conic-gradient(#fff 0% 72%, rgba(255,255,255,.25) 72% 100%)" }}
+              >
+                <span className="flex h-[48px] w-[48px] items-center justify-center rounded-full bg-[#6E7FE8] text-sm font-bold text-white">
+                  72%
+                </span>
+              </div>
+              <p className="text-[13px] leading-relaxed text-white/85">
+                기여도
+                <br />
+                산출 완료
+              </p>
+            </div>
+          </div>
+
+          {/* 함께 보고 있는 커서 */}
+          <MiniCursor className="ch-c1 absolute right-[31%] top-[29%]" color="#8B5CF6" />
+          <MiniCursor className="ch-c2 absolute bottom-[26%] right-[35%]" color="#EC4899" />
+        </div>
+
+        {/* 본문 */}
+        <div className="relative z-[3] flex h-full flex-col p-10 xl:p-14">
+          <div className="flex flex-1 flex-col justify-center">
+            <img
+              src="/logo/cobalt-hub-logo.svg"
+              alt="cobalt-hub-logo"
+              className="mb-7 h-auto w-[240px]"
+            />
+
+            <h1 className="text-[3rem] font-bold leading-[1.28] tracking-[-0.02em] text-white xl:text-[3.4rem]">
+              흩어진 팀 프로젝트를
+              <br />
+              <span className="text-[#EEF2FF]">한곳에서.</span>
+            </h1>
+
+            {/* 가입자 수 — 불러오기 전에는 표시하지 않음 */}
+            {userCount !== null && userCount > 0 && (
+              <div className="mt-6 flex items-center gap-3">
+                <div className="flex">
+                  <span className="h-[34px] w-[34px] rounded-full border-2 border-white/85 bg-[#6366F1]" />
+                  <span className="-ml-2.5 h-[34px] w-[34px] rounded-full border-2 border-white/85 bg-[#8B5CF6]" />
+                  <span className="-ml-2.5 h-[34px] w-[34px] rounded-full border-2 border-white/85 bg-[#EC4899]" />
+                </div>
+                <p className="text-sm text-white/80">
+                  <span className="ch-live mr-1.5 inline-block h-[7px] w-[7px] rounded-full bg-[#4ADE80]" />
+                  {userCount.toLocaleString()}명이 함께 쓰고 있어요
+                </p>
+              </div>
+            )}
+          </div>
         </div>
       </section>
 
       {/* 오른쪽 로그인 영역 */}
-      <section className="relative flex w-2/5 items-center justify-center bg-gray-100">
+      <section className="relative flex w-full items-center justify-center bg-gray-100 lg:w-2/5">
         <div className="flex h-[60vh] w-[80%] max-w-[570px] flex-col rounded-[28px] border border-gray-300 bg-white px-10 py-10">
           {!showPhoneVerification ? (
             <>
