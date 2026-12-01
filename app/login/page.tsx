@@ -12,6 +12,7 @@ import {
   Check,
 } from "lucide-react";
 import { supabase } from "@/src/lib/supabase";
+const REMEMBERED_EMAIL_KEY = "cobalthub_remembered_email";
 
 
 // 함께 작업 중인 사람의 커서 (장식용 — 이름은 표시하지 않음)
