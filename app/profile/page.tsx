@@ -3,6 +3,8 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { supabase } from "@/src/lib/supabase";
+import DeviceManager from "@/src/components/DeviceManager";
+import { renderPromptTemplate } from "@/src/lib/promptTemplate";
 
 // ── 로컬 LLM(Ollama) 설정 ──
 const OLLAMA_URL   = process.env.NEXT_PUBLIC_OLLAMA_URL   ?? "http://localhost:11434/api/generate";
@@ -1320,6 +1322,9 @@ ${achievements.length > 0 ? achievements.map((a, i) => `${i + 1}. ${a}`).join("\
               </div>
             )}
           </Card>
+
+          {/* 내 기기 관리: AI 성과 리포트 아래 */}
+          <DeviceManager />
         </div>
       </div>
 

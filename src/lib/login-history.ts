@@ -6,13 +6,12 @@ import { supabaseAdmin } from "@/src/lib/supabase-admin";
 // 지원하는 로그인 방식
 type LoginMethod = "password" | "google";
 
+// JWT에서 Supabase 세션 ID 추출
 function getSessionId(accessToken: string): string | null {
   try {
     const payload = accessToken.split(".")[1];
 
-    if (!payload) {
-      return null;
-    }
+    if (!payload) return null;
 
     const claims = JSON.parse(
       Buffer.from(payload, "base64url").toString("utf8")
@@ -22,15 +21,58 @@ function getSessionId(accessToken: string): string | null {
 
     const isValidSessionId =
       typeof sessionId === "string" &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        sessionId
-      );
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId);
 
     return isValidSessionId ? sessionId : null;
   } catch {
-    // JWT 디코딩 또는 JSON 파싱 실패
     return null;
   }
+}
+
+// User-Agent에서 브라우저 이름 판별
+function detectBrowser(userAgent: string): string {
+  const ua = userAgent.toLowerCase();
+
+  // 국내 브라우저
+  if (/whale\//.test(ua)) return "Naver Whale";
+  if (/samsungbrowser\//.test(ua)) return "Samsung Internet";
+
+  // 특수 브라우저
+  if (/duckduckgo|ddg\//.test(ua)) return "DuckDuckGo";
+  if (/vivaldi\//.test(ua)) return "Vivaldi";
+  if (/yabrowser\//.test(ua)) return "Yandex Browser";
+  if (/brave\//.test(ua)) return "Brave";
+  if (/arc\//.test(ua)) return "Arc";
+  if (/ucbrowser|ucweb/.test(ua)) return "UC Browser";
+  if (/puffin\//.test(ua)) return "Puffin";
+  if (/silk\//.test(ua)) return "Amazon Silk";
+
+  // Opera 계열
+  if (/opera gx|oprgx\//.test(ua)) return "Opera GX";
+  if (/opios\//.test(ua)) return "Opera iOS";
+  if (/opera mini/.test(ua)) return "Opera Mini";
+  if (/opera mobi/.test(ua)) return "Opera Mobile";
+  if (/opr\/|opera\//.test(ua)) return "Opera";
+
+  // Edge 계열
+  if (/edgios\//.test(ua)) return "Edge iOS";
+  if (/edga\//.test(ua)) return "Edge Android";
+  if (/edg\//.test(ua)) return "Edge";
+  if (/edge\//.test(ua)) return "Edge Legacy";
+
+  // Firefox 계열
+  if (/focus\//.test(ua)) return "Firefox Focus";
+  if (/fxios\//.test(ua)) return "Firefox iOS";
+  if (/fennec\//.test(ua)) return "Firefox Android";
+  if (/firefox\//.test(ua)) return "Firefox";
+
+  // Chrome 및 Safari
+  if (/crios\//.test(ua)) return "Chrome iOS";
+  if (/chromium\//.test(ua)) return "Chromium";
+  if (/chrome\//.test(ua)) return "Chrome";
+  if (/safari\//.test(ua)) return "Safari";
+
+  return "Unknown";
 }
 
 // User-Agent를 분석하여 접속 환경 확인
@@ -57,32 +99,17 @@ function detectDevice(userAgent: string) {
         : "unknown";
 
   // 운영체제 구분
-  const os_name = /ipad/.test(ua)
-    ? "iPadOS"
-    : /iphone|ipod/.test(ua)
-      ? "iOS"
-      : /android/.test(ua)
-        ? "Android"
-        : /windows/.test(ua)
-          ? "Windows"
-          : /mac os|macintosh/.test(ua)
-            ? "macOS"
-            : /linux/.test(ua)
-              ? "Linux"
-              : "Unknown";
+  let os_name = "Unknown";
+
+  if (/ipad/.test(ua)) os_name = "iPadOS";
+  else if (/iphone|ipod/.test(ua)) os_name = "iOS";
+  else if (/android/.test(ua)) os_name = "Android";
+  else if (/windows/.test(ua)) os_name = "Windows";
+  else if (/mac os|macintosh/.test(ua)) os_name = "macOS";
+  else if (/linux/.test(ua)) os_name = "Linux";
 
   // 브라우저 구분
-  const browser_name = /edg\//.test(ua)
-    ? "Edge"
-    : /opr\//.test(ua)
-      ? "Opera"
-      : /firefox\//.test(ua)
-        ? "Firefox"
-        : /chrome\//.test(ua)
-          ? "Chrome"
-          : /safari\//.test(ua)
-            ? "Safari"
-            : "Unknown";
+  const browser_name = detectBrowser(userAgent);
 
   return {
     device_type,
