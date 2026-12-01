@@ -1,12 +1,13 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter, useParams } from 'next/navigation'; 
 import { 
-  ChevronLeft, ChevronRight, Unlock, Lock, User, X, Plus, Check, GripVertical, Calendar as CalendarIcon, Edit3
+  ChevronLeft, ChevronRight, Unlock, Lock, User, X, Plus, Check, 
+  GripVertical, Calendar as CalendarIcon, Edit3
 } from 'lucide-react';
 import { supabase } from "@/src/lib/supabase";
-import Sidebar from '../manubar';
+import AiScheduleAssistant from "./AiScheduleAssistant";
 
 const COLOR_OPTIONS = [
   '#1B54F2CC',
@@ -58,9 +59,12 @@ export default function CustomNotionCalendar() {
     currentUserPermission === "write" ||
     currentUserPermission === "admin";
 
-  // ============= 참여 가능일 및 팀원 데이터 ===============
+  // 참여 가능일 및 팀원 데이터
   const [teamMembers, setTeamMembers] = useState<Array<{ id: string; name: string }>>([]);
   const [allAvailabilities, setAllAvailabilities] = useState<Array<{ id: string; user_id: string; date_str: string }>>([]);
+  // 참여 가능일 중복 요청 방지
+  const pendingAvailabilityDatesRef = useRef<Set<string>>(new Set());
+  const [pendingAvailabilityDates, setPendingAvailabilityDates] = useState<string[]>([]);
 
   const [newTitle, setNewTitle] = useState<string>('');
   const getTodayString = () => {
@@ -83,7 +87,10 @@ export default function CustomNotionCalendar() {
 
   const [events, setEvents] = useState<CalendarEvent[]>([]);
 
-  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isEventLoading, setIsEventLoading] = useState<boolean>(false);
+  const [isMemoLoading, setIsMemoLoading] = useState<boolean>(false);
+
+  const [isAuthChecked, setIsAuthChecked] = useState(false);
 
   // 메모
   const [memos, setMemos] = useState<MemoItem[]>([]);
@@ -93,121 +100,160 @@ export default function CustomNotionCalendar() {
   const [memoContent, setMemoContent] = useState<string>('');
 
   const [isLocked, setIsLocked] = useState(false);
+
+  const resetAddModalForm = () => {
+    const todayStr = getTodayString();
+    setNewTitle('');
+    setNewStartDate(todayStr);
+    setNewEndDate(todayStr);
+    setNewColor(COLOR_OPTIONS[0]);
+  };
+
+  // AI 일정 비서
+  const [isAiAssistantOpen, setIsAiAssistantOpen] = useState<boolean>(false);
   
   // 현재 보고 있는 달에서 오늘이 속한 달로 이동
   const goToToday = () => {
-    const today = new Date();
     setCurrentDate(new Date());
   };
   
   useEffect(() => {
+    let isCancelled = false;
+
     const fetchUserDataAndAvailabilities = async () => {
-      if (!calendarId) {
-        console.error('calendarId가 URL에 없습니다.');
-        return;
-      }
+      try {
+        setIsAuthChecked(false);
+        setAllAvailabilities([]);
+        setTeamMembers([]);
 
-      // 로그인 사용자 확인, 이 부분 이후 손님 관련으로 수정 필요
-      const {
-        data: { user },
-        error: userError,
-      } = await supabase.auth.getUser();
+        if (!calendarId) {
+          console.error('calendarId가 URL에 없습니다.');
+          return;
+        }
 
-      if (userError || !user) {
-        alert('로그인이 필요한 서비스입니다.');
-        router.push('/login');
-        return;
-      }
+        // 로그인 사용자 확인
+        const {
+          data: { user },
+          error: userError,
+        } = await supabase.auth.getUser();
 
-      const currentMemberName =
-        user.user_metadata?.full_name ||
-        user.email?.split('@')[0] ||
-        '사용자';
+        if (isCancelled) return;
 
-      setCurrentUser({
-        id: user.id,
-        name: currentMemberName,
-        email: user.email || '',
-      });
+        if (userError || !user) {
+          alert('로그인이 필요한 서비스입니다.');
+          router.replace('/login');
+          return;
+        }
 
-      // 현재 캘린더가 속한 프로젝트 id 조회
-      const { data: calendarData, error: calendarError } = await supabase
-        .from('project_sidebar_items')
-        .select('id, project_id')
-        .eq('id', calendarId)
-        .eq('type', 'calendar')
-        .single();
+        const currentMemberName =
+          user.user_metadata?.full_name ||
+          user.email?.split('@')[0] ||
+          '사용자';
 
-      if (calendarError || !calendarData) {
-        console.error('캘린더 정보 불러오기 실패:', {
-          message: calendarError?.message,
-          details: calendarError?.details,
-          hint: calendarError?.hint,
-          code: calendarError?.code,
+        setCurrentUser({
+          id: user.id,
+          name: currentMemberName,
+          email: user.email || '',
         });
-        alert('캘린더를 찾을 수 없습니다.');
-        return;
+
+        // 현재 캘린더가 속한 프로젝트 id 조회
+        const { data: calendarData, error: calendarError } = await supabase
+          .from('project_sidebar_items')
+          .select('id, project_id')
+          .eq('id', calendarId)
+          .eq('type', 'calendar')
+          .single();
+
+        if (isCancelled) return;
+
+        if (calendarError || !calendarData) {
+          console.error('캘린더 정보 불러오기 실패:', calendarError);
+          alert('캘린더를 찾을 수 없습니다.');
+          router.replace('/Projectmainpage');
+          return;
+        }
+
+        setProjectId(calendarData.project_id);
+
+        // 해당 프로젝트의 팀원 목록 및 권한 조회
+        const { data: memberData, error: memberError } = await supabase
+          .from('project_members')
+          .select('user_id, name, permission')
+          .eq('project_id', calendarData.project_id);
+
+        if (isCancelled) return;
+
+        if (memberError) {
+          console.error('팀원 목록 불러오기 실패:', memberError);
+          return;
+        }
+
+        const mappedMembers = (memberData || [])
+          .filter((member) => member.user_id)
+          .map((member) => ({
+            id: member.user_id,
+            name: member.name || '사용자',
+          }));
+
+        setTeamMembers(mappedMembers);
+
+        // 현재 로그인한 사용자의 권한 확인
+        const myMemberData = (memberData || []).find(
+          (member) => member.user_id === user.id
+        );
+
+        if (!myMemberData) {
+          alert('이 프로젝트의 멤버가 아닙니다.');
+          router.replace('/Projectmainpage');
+          return;
+        }
+
+        setCurrentUserPermission(myMemberData.permission);
+
+        // 현재 캘린더의 참여 가능일만 조회
+        const { data: availData, error: availError } = await supabase
+          .from('cal_availabilities')
+          .select('id, user_id, date_str')
+          .eq('calendar_id', calendarId);
+
+        if (isCancelled) return;
+
+        if (availError) {
+          console.error('참여 가능일 불러오기 실패:', availError);
+          return;
+        }
+
+        setAllAvailabilities(availData || []);
+      } catch (error) {
+        if (!isCancelled) {
+          console.error('사용자 및 캘린더 데이터 조회 실패:', error);
+        }
+      } finally {
+        if (!isCancelled) {
+          setIsAuthChecked(true);
+        }
       }
-
-      setProjectId(calendarData.project_id);
-
-      // 해당 프로젝트의 팀원 목록 및 권한 조회
-      const { data: memberData, error: memberError } = await supabase
-        .from('project_members')
-        .select('user_id, name, permission')
-        .eq('project_id', calendarData.project_id);
-
-      if (memberError) {
-        console.error('팀원 목록 불러오기 실패:', {
-          message: memberError.message,
-          details: memberError.details,
-          hint: memberError.hint,
-          code: memberError.code,
-        });
-        return;
-      }
-
-      const mappedMembers = (memberData || [])
-        .filter((member) => member.user_id)
-        .map((member) => ({
-          id: member.user_id,
-          name: member.name || '사용자',
-        }));
-
-      setTeamMembers(mappedMembers);
-
-      // 현재 로그인한 사용자의 권한 확인
-      const myMemberData = (memberData || []).find(
-        (member) => member.user_id === user.id
-      );
-
-      setCurrentUserPermission(myMemberData?.permission ?? null);
-
-      // 현재 캘린더의 참여 가능일만 조회
-      const { data: availData, error: availError } = await supabase
-        .from('cal_availabilities')
-        .select('id, user_id, date_str')
-        .eq('calendar_id', calendarId);
-
-      if (availError) {
-        console.error('참여 가능일 불러오기 실패:', {
-          message: availError.message,
-          details: availError.details,
-          hint: availError.hint,
-          code: availError.code,
-        });
-        return;
-      }
-
-      setAllAvailabilities(availData || []);
     };
 
     fetchUserDataAndAvailabilities();
+
+    return () => {
+      isCancelled = true;
+    };
   }, [calendarId, router]);
 
   // 날짜 선택 시 해당 날짜의 메모 불러오기
   useEffect(() => {
-    if (!selectedDate || !calendarId) return;
+    let isCancelled = false;
+
+    // 날짜 또는 캘린더가 바뀌면 이전 메모를 먼저 비운다
+    setMemos([]);
+
+    if (!isAuthChecked || !currentUser || !selectedDate || !calendarId) {
+      return () => {
+        isCancelled = true;
+      };
+    }
 
     const fetchMemos = async () => {
       const { data, error } = await supabase
@@ -217,30 +263,40 @@ export default function CustomNotionCalendar() {
         .eq('date_str', selectedDate)
         .order('created_at', { ascending: false });
 
+      if (isCancelled) return;
+
       if (error) {
         console.error('메모 불러오기 실패:', error);
         return;
       }
 
-      if (data) {
-        const mappedMemos: MemoItem[] = data.map((m) => ({
-          id: m.id,
-          dateStr: m.date_str,
-          title: m.title,
-          content: m.content,
-          userId: m.user_id,
-        }));
+      const mappedMemos: MemoItem[] = (data || []).map((m) => ({
+        id: m.id,
+        dateStr: m.date_str,
+        title: m.title,
+        content: m.content,
+        userId: m.user_id,
+      }));
 
-        setMemos(mappedMemos);
-      }
+      setMemos(mappedMemos);
     };
 
     fetchMemos();
-  }, [selectedDate, calendarId]);
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [isAuthChecked, currentUser, selectedDate, calendarId]);
 
   // ========== 일정 불러오기 ===========
   useEffect(() => {
-    if (!calendarId) return;
+    let isCancelled = false;
+
+    if (!isAuthChecked || !currentUser || !calendarId) {
+      return () => {
+        isCancelled = true;
+      };
+    }
 
     const fetchEvents = async () => {
       const { data, error } = await supabase
@@ -249,6 +305,8 @@ export default function CustomNotionCalendar() {
         .eq('calendar_id', calendarId)
         .order('sort_order', { ascending: true })
         .order('created_at', { ascending: true });
+
+      if (isCancelled) return;
 
       if (error) {
         console.error('일정 불러오기 실패:', error);
@@ -262,7 +320,6 @@ export default function CustomNotionCalendar() {
           startDate: evt.start_date,
           endDate: evt.end_date,
           color: evt.color,
-          // 기존 데이터에 sort_order가 없는 경우 조회 순서 보존
           sortOrder: evt.sort_order ?? index,
         }));
 
@@ -271,9 +328,11 @@ export default function CustomNotionCalendar() {
     };
 
     fetchEvents();
-  }, [calendarId]);
 
-
+    return () => {
+      isCancelled = true;
+    };
+  }, [isAuthChecked, currentUser, calendarId]);
 
   // ========== 참여 가능일 ===========
   const toggleAvailableDate = async (dateStr: string) => {
@@ -282,49 +341,98 @@ export default function CustomNotionCalendar() {
       return;
     }
 
-    const existingItem = allAvailabilities.find(
-      (item) =>
-        item.user_id === currentUser.id && item.date_str === dateStr
-    );
+    // 같은 날짜에 이미 요청 중이면 중복 실행하지 않는다
+    if (pendingAvailabilityDatesRef.current.has(dateStr)) {
+      return;
+    }
 
-    if (existingItem) {
-      // 기존 참여 가능일 삭제
-      const { error } = await supabase
-        .from('cal_availabilities')
-        .delete()
-        .eq('id', existingItem.id)
-        .eq('calendar_id', calendarId);
+    pendingAvailabilityDatesRef.current.add(dateStr);
+    setPendingAvailabilityDates((prev) => [...prev, dateStr]);
 
-      if (error) {
-        alert('참여 가능일 취소에 실패했습니다.');
-        console.error('참여 가능일 삭제 실패:', error);
-        return;
-      }
-
-      setAllAvailabilities((prev) =>
-        prev.filter((item) => item.id !== existingItem.id)
+    try {
+      const existingItem = allAvailabilities.find(
+        (item) =>
+          item.user_id === currentUser.id &&
+          item.date_str === dateStr
       );
-    } else {
-      // 새 참여 가능일 등록
-      const { data, error } = await supabase
-        .from('cal_availabilities')
-        .insert({
-          calendar_id: calendarId,
-          user_id: currentUser.id,
-          date_str: dateStr,
-        })
-        .select('id, user_id, date_str')
-        .single();
 
-      if (error) {
-        alert('참여 가능일 등록에 실패했습니다.');
-        console.error('참여 가능일 등록 실패:', error);
-        return;
-      }
+      if (existingItem) {
+        // 기존 참여 가능일 삭제
+        const { error } = await supabase
+          .from('cal_availabilities')
+          .delete()
+          .eq('id', existingItem.id)
+          .eq('calendar_id', calendarId);
 
-      if (data) {
-        setAllAvailabilities((prev) => [...prev, data]);
+        if (error) {
+          console.error('참여 가능일 삭제 실패:', error);
+          alert('참여 가능일 취소에 실패했습니다.');
+          return;
+        }
+
+        setAllAvailabilities((prev) =>
+          prev.filter((item) => item.id !== existingItem.id)
+        );
+      } else {
+        // 새 참여 가능일 등록
+        const { data, error } = await supabase
+          .from('cal_availabilities')
+          .insert({
+            calendar_id: calendarId,
+            user_id: currentUser.id,
+            date_str: dateStr,
+          })
+          .select('id, user_id, date_str')
+          .single();
+
+        if (error) {
+          if (error.code === '23505') {
+            console.warn('이미 등록된 참여 가능일:', dateStr);
+
+            const { data: existingData, error: refreshError } = await supabase
+              .from('cal_availabilities')
+              .select('id, user_id, date_str')
+              .eq('calendar_id', calendarId)
+              .eq('user_id', currentUser.id)
+              .eq('date_str', dateStr)
+              .maybeSingle();
+
+            if (refreshError) {
+              console.error('참여 가능일 재조회 실패:', refreshError);
+            }
+
+            if (existingData) {
+              setAllAvailabilities((prev) => [
+                ...prev.filter((item) => item.id !== existingData.id),
+                existingData,
+              ]);
+            }
+
+            alert('이미 등록된 참여 가능일입니다.');
+            return;
+          }
+
+          console.error('참여 가능일 등록 실패:', error);
+          alert('참여 가능일 등록에 실패했습니다.');
+          return;
+        }
+
+        if (data) {
+          setAllAvailabilities((prev) => [
+            ...prev.filter((item) => item.id !== data.id),
+            data,
+          ]);
+        }
       }
+    } catch (error) {
+      console.error('참여 가능일 처리 중 예외 발생:', error);
+      alert('참여 가능일 처리 중 오류가 발생했습니다.');
+    } finally {
+      pendingAvailabilityDatesRef.current.delete(dateStr);
+
+      setPendingAvailabilityDates((prev) =>
+        prev.filter((date) => date !== dateStr)
+      );
     }
   };
 
@@ -379,8 +487,6 @@ export default function CustomNotionCalendar() {
 
     const originalEvents = events;
 
-    // 정렬은 날짜별 목록이 아닌 전체 일정의 단일 순서로 관리합니다.
-    // 따라서 한 날짜에서 드래그한 결과가 다른 날짜의 순서 목록에도 일관되게 반영됩니다.
     const reorderedEvents = reorderById(
       [...events].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0)),
       draggedItemId,
@@ -396,7 +502,6 @@ export default function CustomNotionCalendar() {
     setDragOverId(null);
 
     try {
-      // 순서 저장 실패 시
       const results = await Promise.all(
         updatedEvents.map((evt) =>
           supabase
@@ -421,14 +526,18 @@ export default function CustomNotionCalendar() {
   };
 
   const handleGoToProjectMain = () => {
+    if (projectId) {
+      router.push(`/Projectmainpage/${projectId}`);
+      return;
+    }
     router.push('/Projectmainpage');
   };
   
   // 일정 추가
   const handleAddEvent = async (e: React.FormEvent) => {
-    if (!canEditCalendar) return;
-
     e.preventDefault();
+
+    if (!canEditCalendar || isLocked) return;
 
     if (!newTitle.trim()) {
       alert('일정 이름을 입력해주세요.');
@@ -440,56 +549,66 @@ export default function CustomNotionCalendar() {
       return;
     }
 
-    if (isLoading) return;
+    if (isEventLoading) return;
 
-    setIsLoading(true);
-    const { data, error } = await supabase
-      .from('cal_events')
-      .insert([
-        {
-          calendar_id: calendarId,
-          title: newTitle,
-          start_date: newStartDate,
-          end_date: newEndDate,
-          color: newColor,
-          sort_order: events.length,
-          user_id: currentUser?.id,
-        },
-      ])
-      .select()
-      .single();
+    const maxSortOrder = events.reduce(
+      (max, evt, idx) => Math.max(max, evt.sortOrder ?? idx),
+      -1
+    );
 
-    setIsLoading(false);
+    setIsEventLoading(true);
 
-    if (error) {
-      alert('일정 추가에 실패했습니다.');
-      console.error(error);
-      return;
-    }
+    try {
+      const { data, error } = await supabase
+        .from('cal_events')
+        .insert([
+          {
+            calendar_id: calendarId,
+            title: newTitle.trim(),
+            start_date: newStartDate,
+            end_date: newEndDate,
+            color: newColor,
+            sort_order: maxSortOrder + 1,
+            user_id: currentUser?.id,
+          },
+        ])
+        .select()
+        .single();
 
-    if (data) {
-      const addedEvent: CalendarEvent = {
-        id: data.id,
-        title: data.title,
-        startDate: data.start_date,
-        endDate: data.end_date,
-        color: data.color,
-        sortOrder: events.length,
-      };
+      if (error) {
+        console.error('일정 추가 실패:', error);
+        alert('일정 추가에 실패했습니다.');
+        return;
+      }
 
-      setEvents((prev) => [...prev, addedEvent]);
-      setNewTitle('');
-      setNewColor(COLOR_OPTIONS[0]);
-      setIsAddModalOpen(false);
+      if (data) {
+        const addedEvent: CalendarEvent = {
+          id: data.id,
+          title: data.title,
+          startDate: data.start_date,
+          endDate: data.end_date,
+          color: data.color,
+          sortOrder: data.sort_order ?? maxSortOrder + 1,
+        };
+
+        setEvents((prev) => [...prev, addedEvent]);
+        resetAddModalForm();
+        setIsAddModalOpen(false);
+      }
+    } catch (error) {
+      console.error('일정 추가 중 예외 발생:', error);
+      alert('일정 추가 중 오류가 발생했습니다.');
+    } finally {
+      setIsEventLoading(false);
     }
   };
 
   // 일정 수정
   const handleUpdateEvent = async (e: React.FormEvent) => {
-    if (!canEditCalendar) return;
-
     e.preventDefault();
-    
+
+    if (!canEditCalendar || isLocked) return;
+
     if (!editTitle.trim()) {
       alert('일정 이름을 입력해주세요.');
       return;
@@ -502,119 +621,159 @@ export default function CustomNotionCalendar() {
       return;
     }
 
-    if (isLoading) return;
+    if (isEventLoading) return;
 
-    setIsLoading(true);
-    const { error } = await supabase
-      .from('cal_events')
-      .update({
-        title: editTitle,
-        start_date: editStartDate,
-        end_date: editEndDate,
-        color: editColor
-      })
-      .eq('id', selectedEventToEdit.id)
-      .eq('calendar_id', calendarId);
+    setIsEventLoading(true);
 
-    setIsLoading(false);
+    try {
+      const { error } = await supabase
+        .from('cal_events')
+        .update({
+          title: editTitle.trim(),
+          start_date: editStartDate,
+          end_date: editEndDate,
+          color: editColor,
+        })
+        .eq('id', selectedEventToEdit.id)
+        .eq('calendar_id', calendarId);
 
-    if (error) {
-      alert('일정 수정에 실패했습니다.');
-      console.error(error);
-      return;
+      if (error) {
+        console.error('일정 수정 실패:', error);
+        alert('일정 수정에 실패했습니다.');
+        return;
+      }
+
+      setEvents((prev) =>
+        prev.map((evt) =>
+          evt.id === selectedEventToEdit.id
+            ? {
+                ...evt,
+                title: editTitle.trim(),
+                startDate: editStartDate,
+                endDate: editEndDate,
+                color: editColor,
+              }
+            : evt
+        )
+      );
+
+      setSelectedEventToEdit(null);
+    } catch (error) {
+      console.error('일정 수정 중 예외 발생:', error);
+      alert('일정 수정 중 오류가 발생했습니다.');
+    } finally {
+      setIsEventLoading(false);
     }
-
-    setEvents((prev) =>
-      prev.map((evt) =>
-        evt.id === selectedEventToEdit.id
-          ? { ...evt, title: editTitle, startDate: editStartDate, endDate: editEndDate, color: editColor }
-          : evt
-      )
-    );
-    setSelectedEventToEdit(null);
   };
 
   // 일정 삭제
   const handleDeleteEvent = async () => {
-    if (!canEditCalendar) return;
+    if (!canEditCalendar || isLocked) return;
 
-    if (!selectedEventToEdit || isLoading) return;
+    if (!selectedEventToEdit || isEventLoading) return;
 
-    if (window.confirm('일정을 삭제하시겠습니까?')) {
-      setIsLoading(true);
+    if (!window.confirm('일정을 삭제하시겠습니까?')) return;
+
+    setIsEventLoading(true);
+
+    try {
       const { error } = await supabase
         .from('cal_events')
         .delete()
         .eq('id', selectedEventToEdit.id)
         .eq('calendar_id', calendarId);
 
-      setIsLoading(false);
-
       if (error) {
+        console.error('일정 삭제 실패:', error);
         alert('일정 삭제에 실패했습니다.');
-        console.error(error);
         return;
       }
 
-      setEvents((prev) => prev.filter((evt) => evt.id !== selectedEventToEdit.id));
+      setEvents((prev) =>
+        prev.filter((evt) => evt.id !== selectedEventToEdit.id)
+      );
+
       setSelectedEventToEdit(null);
+    } catch (error) {
+      console.error('일정 삭제 중 예외 발생:', error);
+      alert('일정 삭제 중 오류가 발생했습니다.');
+    } finally {
+      setIsEventLoading(false);
     }
+  };
+
+  // AI 비서가 일정을 등록하면 목록에 반영하고, 추가한 일정의 첫 날의 달로 이동
+  const handleAiEventsCreated = (added: CalendarEvent[]) => {
+    if (added.length === 0) return;
+ 
+    setEvents((prev) => [...prev, ...added]);
+ 
+    const first = [...added].sort((a, b) => a.startDate.localeCompare(b.startDate))[0];
+    const [y, m] = first.startDate.split('-').map(Number);
+    setCurrentDate(new Date(y, m - 1, 1));
   };
 
   // 메모 추가/저장 (제목이나 내용 중 하나만 있어도 허용)
   const handleSaveMemo = async (e: React.FormEvent) => {
+    e.preventDefault();
+
     if (!canEditCalendar || isLocked) return;
 
-    e.preventDefault();
     if (!memoTitle.trim() && !memoContent.trim()) {
       alert('제목 또는 내용을 입력해주세요.');
       return;
     }
 
-    if (!selectedDate || isLoading) return;
+    if (!selectedDate || isMemoLoading) return;
 
-    setIsLoading(true);
-    const { data, error } = await supabase
-      .from('cal_memos')
-      .insert([
-        {
-          calendar_id: calendarId,
-          date_str: selectedDate,
-          title: memoTitle.trim() ? memoTitle : '제목 없음', // 제목 비어있으면 기본값 처리
-          content: memoContent,
-          user_id: currentUser?.id,
-        },
-      ])
-      .select()
-      .single();
+    setIsMemoLoading(true);
 
-    setIsLoading(false);
+    try {
+      const { data, error } = await supabase
+        .from('cal_memos')
+        .insert([
+          {
+            calendar_id: calendarId,
+            date_str: selectedDate,
+            title: memoTitle.trim() || '제목 없음',
+            content: memoContent,
+            user_id: currentUser?.id,
+          },
+        ])
+        .select()
+        .single();
 
-    if (error) {
-      alert('메모 저장에 실패했습니다.');
-      console.error(error);
-      return;
-    }
+      if (error) {
+        console.error('메모 저장 실패:', error);
+        alert('메모 저장에 실패했습니다.');
+        return;
+      }
 
-    if (data) {
-      const insertedMemo: MemoItem = {
-        id: data.id,
-        dateStr: data.date_str,
-        title: data.title,
-        content: data.content,
-        userId: data.user_id,
-      };
+      if (data) {
+        const insertedMemo: MemoItem = {
+          id: data.id,
+          dateStr: data.date_str,
+          title: data.title,
+          content: data.content,
+          userId: data.user_id,
+        };
 
-      setMemos((prev) => [insertedMemo, ...prev]);
-      setMemoTitle('');
-      setMemoContent('');
-      setMemoMode('list');
+        setMemos((prev) => [insertedMemo, ...prev]);
+        setMemoTitle('');
+        setMemoContent('');
+        setMemoMode('list');
+      }
+    } catch (error) {
+      console.error('메모 저장 중 예외 발생:', error);
+      alert('메모 저장 중 오류가 발생했습니다.');
+    } finally {
+      setIsMemoLoading(false);
     }
   };
 
   // 메모 수정 화면 열기
   const handleOpenEditMemo = () => {
-    if (!selectedMemo) return;
+    if (!canEditCalendar || isLocked || !selectedMemo) return;
     setMemoTitle(selectedMemo.title);
     setMemoContent(selectedMemo.content);
     setMemoMode('edit');
@@ -622,67 +781,78 @@ export default function CustomNotionCalendar() {
 
   // 메모 수정
   const handleUpdateMemo = async (e: React.FormEvent) => {
+    e.preventDefault();
+
     if (!canEditCalendar || isLocked) return;
 
-    e.preventDefault();
     if (!memoTitle.trim() && !memoContent.trim()) {
       alert('제목 또는 내용을 입력해주세요.');
       return;
     }
 
-    if (!selectedMemo || isLoading) return;
+    if (!selectedMemo || isMemoLoading) return;
 
-    setIsLoading(true);
-    const { error } = await supabase
-      .from('cal_memos')
-      .update({
-        title: memoTitle.trim() ? memoTitle : '제목 없음',
+    setIsMemoLoading(true);
+
+    try {
+      const updatedTitle = memoTitle.trim() || '제목 없음';
+
+      const { error } = await supabase
+        .from('cal_memos')
+        .update({
+          title: updatedTitle,
+          content: memoContent,
+        })
+        .eq('id', selectedMemo.id)
+        .eq('calendar_id', calendarId);
+
+      if (error) {
+        console.error('메모 수정 실패:', error);
+        alert('메모 수정에 실패했습니다.');
+        return;
+      }
+
+      const updatedMemo = {
+        ...selectedMemo,
+        title: updatedTitle,
         content: memoContent,
-      })
-      .eq('id', selectedMemo.id)
-      .eq('calendar_id', calendarId);
+      };
 
-    setIsLoading(false);
+      setMemos((prev) =>
+        prev.map((m) => (m.id === selectedMemo.id ? updatedMemo : m))
+      );
 
-    if (error) {
-      alert('메모 수정에 실패했습니다.');
-      console.error(error);
-      return;
+      setSelectedMemo(updatedMemo);
+      setMemoTitle('');
+      setMemoContent('');
+      setMemoMode('detail');
+    } catch (error) {
+      console.error('메모 수정 중 예외 발생:', error);
+      alert('메모 수정 중 오류가 발생했습니다.');
+    } finally {
+      setIsMemoLoading(false);
     }
-
-    const updatedMemo = {
-      ...selectedMemo,
-      title: memoTitle.trim() ? memoTitle : '제목 없음',
-      content: memoContent,
-    };
-
-    setMemos((prev) =>
-      prev.map((m) => (m.id === selectedMemo.id ? updatedMemo : m))
-    );
-    setSelectedMemo(updatedMemo);
-    setMemoTitle('');
-    setMemoContent('');
-    setMemoMode('detail');
   };
 
   // 메모 삭제
   const handleDeleteMemo = async () => {
     if (!canEditCalendar || isLocked) return;
-    if (!selectedMemo || isLoading) return;
+    if (!selectedMemo || isMemoLoading) return;
 
-    if (window.confirm('메모를 삭제하시겠습니까?')) {
-      setIsLoading(true);
+    if (!window.confirm('메모를 삭제하시겠습니까?')) return;
+
+    setIsMemoLoading(true);
+
+    try {
       const { error } = await supabase
         .from('cal_memos')
         .delete()
         .eq('id', selectedMemo.id)
         .eq('calendar_id', calendarId);
 
-      setIsLoading(false);
-
       if (error) {
+        console.error('메모 삭제 실패:', error);
         alert('메모 삭제에 실패했습니다.');
-        console.error(error);
         return;
       }
 
@@ -691,11 +861,16 @@ export default function CustomNotionCalendar() {
       setMemoTitle('');
       setMemoContent('');
       setMemoMode('list');
+    } catch (error) {
+      console.error('메모 삭제 중 예외 발생:', error);
+      alert('메모 삭제 중 오류가 발생했습니다.');
+    } finally {
+      setIsMemoLoading(false);
     }
   };
 
   const handleOpenEditModal = (evt: CalendarEvent) => {
-    if (!canEditCalendar) return;
+    if (!canEditCalendar || isLocked) return;
 
     setSelectedEventToEdit(evt);
     setEditTitle(evt.title);
@@ -771,8 +946,6 @@ export default function CustomNotionCalendar() {
     return memos.filter((m) => m.dateStr === dateStr);
   };
 
-  // 전역 정렬 순서를 기준으로 전체 기간에 걸친 고정 레인을 한 번 계산합니다.
-  // 일정이 여러 주에 걸쳐도 같은 lane을 사용하므로 막대의 높이가 주마다 바뀌지 않습니다.
   const getGlobalEventLanes = () => {
     const lanes: CalendarEvent[][] = [];
     const laneByEventId = new Map<string, number>();
@@ -783,8 +956,6 @@ export default function CustomNotionCalendar() {
     });
 
     orderedEvents.forEach((evt) => {
-      // 이전에 정렬된 일정 중 겹치는 일정보다 위쪽 레인으로 새 일정이
-      // 올라가지 않게 합니다. 이렇게 해야 일정 순서 목록과 막대의 위아래가 일치합니다.
       const overlappingPriorLanes = orderedEvents
         .slice(0, orderedEvents.findIndex((item) => item.id === evt.id))
         .filter((prior) => evt.startDate <= prior.endDate && evt.endDate >= prior.startDate)
@@ -793,7 +964,6 @@ export default function CustomNotionCalendar() {
         ? Math.max(...overlappingPriorLanes) + 1
         : 0;
 
-      // 같은 레인에 날짜가 겹치는 일정이 있는 경우 아래 레인으로 이동합니다.
       while (lanes[lane]?.some(
         (placed) => evt.startDate <= placed.endDate && evt.endDate >= placed.startDate
       )) {
@@ -818,7 +988,6 @@ export default function CustomNotionCalendar() {
     );
 
     return weekEvents.map((evt) => {
-      // 주 시작/끝을 넘어가는 일정은 이번 주에 보이는 부분만 렌더링합니다.
       const visibleStart = evt.startDate < weekStartStr ? weekStartStr : evt.startDate;
       const visibleEnd = evt.endDate > weekEndStr ? weekEndStr : evt.endDate;
       const startCol = weekDays.findIndex((day) => day.dateStr === visibleStart);
@@ -835,7 +1004,6 @@ export default function CustomNotionCalendar() {
 
   return (
     <div className="flex h-screen bg-white text-gray-800 overflow-hidden font-sans select-none relative">
-      <Sidebar />
 
       <div className="flex-1 flex flex-col h-full overflow-hidden relative min-w-0">
         {/* 잠금 상태 안내 배너 */}
@@ -849,6 +1017,7 @@ export default function CustomNotionCalendar() {
         <header className="h-20 flex items-center justify-between px-8 bg-white shrink-0 relative">
           <div className="flex items-center gap-1">
             <button 
+              type="button"
               onClick={handleGoToProjectMain} 
               className="p-1.5 hover:bg-gray-100 rounded-full text-gray-700 transition-colors"
               title="Projectmainpage로 이동"
@@ -856,19 +1025,21 @@ export default function CustomNotionCalendar() {
               <X className="w-5 h-5" />
             </button>
             {/* 일정 추가 */}
-            <button 
+            <button
               onClick={() => {
-                if (!canEditCalendar) return;
-                
-                if (isLocked) {
-                  alert("잠금 상태에서는 추가할 수 없습니다.");
-                  return;
-                }
+                if (!canEditCalendar || isLocked) return;
+                resetAddModalForm();
                 setIsAddModalOpen(true);
-              }} 
+              }}
               disabled={!canEditCalendar || isLocked}
               className="p-1.5 hover:bg-gray-100 disabled:hover:bg-transparent disabled:opacity-40 disabled:cursor-not-allowed rounded-full text-gray-700 transition-colors"
-              title={isLocked ? "잠금 상태에서는 추가할 수 없습니다" : "일정 추가"}
+              title={
+                isLocked
+                  ? "잠금 상태에서는 추가할 수 없습니다"
+                  : !canEditCalendar
+                    ? "수정 권한이 없습니다"
+                    : "일정 추가"
+              }
             >
               <Plus className="w-5 h-5" />
             </button>
@@ -924,9 +1095,14 @@ export default function CustomNotionCalendar() {
             >
               {isLocked ? <Lock className="w-5 h-5" /> : <Unlock className="w-5 h-5" />}
             </button>
-            {/* AI 생성 버튼 */}
-            <button className="p-2 border border-gray-300 hover:bg-gray-50 rounded-lg text-black flex items-center gap-1">
-              <span className="text-xs font-bold">AI 생성</span>
+            {/* AI 일정 비서 */}
+            <button
+              type="button"
+              onClick={() => setIsAiAssistantOpen(true)}
+              className="p-2 border border-gray-300 hover:bg-gray-50 rounded-lg text-black flex items-center gap-1"
+              title="AI 일정 비서"
+            >
+              <span className="text-xs font-bold">AI 비서</span>
             </button>
             {/* 프로필 버튼 */}
             <button
@@ -969,7 +1145,6 @@ export default function CustomNotionCalendar() {
                     {weekDays.map((item, dIdx) => {
                       const isAllAvailable = isAllTeamAvailable(item.dateStr);
 
-                      // 해당 날짜에 걸친 이벤트 중 level >= 3으로 밀려난 개수
                       const hiddenCount = renderedEvents.filter(({ level, startCol, span }) => {
                         const evtStartCol = startCol;
                         const evtEndCol = startCol + span - 1;
@@ -1033,7 +1208,7 @@ export default function CustomNotionCalendar() {
                                   key={`${evt.id}-${weekIdx}`}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    if (!canEditCalendar) return;
+                                    if (!canEditCalendar || isLocked) return;
                                     handleOpenEditModal(evt);
                                   }}
                                   style={{
@@ -1045,7 +1220,11 @@ export default function CustomNotionCalendar() {
                                   className={`pointer-events-auto absolute ${barHeightClass} text-white text-[10px] font-bold px-1.5 flex items-center justify-center shadow-xs cursor-pointer hover:brightness-110 transition-all z-10 overflow-hidden w-full ${
                                     isStart ? 'rounded-l-md' : ''
                                   } ${isEnd ? 'rounded-r-md' : ''}`}
-                                  title={evt.title}
+                                  title={
+                                    isLocked
+                                      ? `${evt.title} (잠금 상태에서는 수정할 수 없습니다)`
+                                      : evt.title
+                                  }
                                 >
                                   <span className="truncate leading-none text-center w-full">{evt.title}</span>
                                 </div>
@@ -1085,7 +1264,7 @@ export default function CustomNotionCalendar() {
               </button>
             </div>
 
-            {/* 일정 순서 목록 (최대 높이 제한 및 내부 스크롤 부여) */}
+            {/* 일정 순서 목록 */}
             <div className="bg-white p-3 rounded-lg shadow-xs shrink-0 max-h-44 flex flex-col">
               <div className="flex justify-between items-center border-b pb-1.5 shrink-0">
                 <h3 className="font-bold text-sm text-gray-800">일정 순서</h3>
@@ -1108,14 +1287,16 @@ export default function CustomNotionCalendar() {
                       onDrop={() => canEditCalendar && !isLocked && handleDrop(evt.id)}
                       onDragEnd={handleDragEnd}
                       onClick={() => {
-                        if (!canEditCalendar) return;
-
-                        if (isLocked) {
-                          alert("잠금 상태에서는 일정을 수정할 수 없습니다.");
-                          return;
-                        }
+                        if (!canEditCalendar || isLocked) return;
                         handleOpenEditModal(evt);
                       }}
+                      title={
+                        isLocked
+                          ? "잠금 상태에서는 일정을 수정할 수 없습니다"
+                          : !canEditCalendar
+                            ? "수정 권한이 없습니다"
+                            : "일정 수정"
+                      }
                       className={`flex items-center justify-between p-2 rounded border transition-all ${
                         !canEditCalendar || isLocked
                           ? 'cursor-not-allowed opacity-75 border-gray-100 bg-white' 
@@ -1140,12 +1321,10 @@ export default function CustomNotionCalendar() {
 
             {/* 참여 가능 / 참여 불가능 섹션 */}
             {(() => {
-              // 선택한 날짜에 체크한 유저 id 목록 뽑기
               const attendeesUserIds = allAvailabilities
                 .filter((item) => item.date_str === selectedDate)
                 .map((item) => item.user_id);
 
-              // 팀원 중 참여 가능한 사람과 불가능한 사람 분류
               const availableMembers = teamMembers.filter((m) => attendeesUserIds.includes(m.id));
               const unavailableMembers = teamMembers.filter((m) => !attendeesUserIds.includes(m.id));
 
@@ -1185,7 +1364,6 @@ export default function CustomNotionCalendar() {
             {/* 메모 */}
             <div className="flex-1 bg-[#FFFFFF] p-4 rounded-lg flex flex-col relative min-h-0 overflow-hidden shadow-xs">
               {memoMode === 'write' ? (
-                /* 메모 작성 화면 */
                 <form onSubmit={handleSaveMemo} className="flex flex-col h-full space-y-2">
                   <div className="flex justify-between items-center border-b border-gray-200 pb-1 shrink-0">
                     <span className="font-black text-sm text-black">새 메모 작성</span>
@@ -1204,15 +1382,15 @@ export default function CustomNotionCalendar() {
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                  <label className="text-xs font-bold text-black shrink-0">제목:</label>
-                  <input
-                    type="text"
-                    value={memoTitle}
-                    onChange={(e) => setMemoTitle(e.target.value)}
-                    placeholder="메모 제목"
-                    className="w-full px-2 py-1.5 rounded-md bg-white border border-gray-200 text-xs text-black focus:outline-none focus:border-blue-400"
-                  />
-                </div>
+                    <label className="text-xs font-bold text-black shrink-0">제목:</label>
+                    <input
+                      type="text"
+                      value={memoTitle}
+                      onChange={(e) => setMemoTitle(e.target.value)}
+                      placeholder="메모 제목"
+                      className="w-full px-2 py-1.5 rounded-md bg-white border border-gray-200 text-xs text-black focus:outline-none focus:border-blue-400"
+                    />
+                  </div>
 
                   <div className="flex-1 flex flex-col gap-1 min-h-0">
                     <label className="text-xs font-bold text-black shrink-0">내용:</label>
@@ -1227,7 +1405,7 @@ export default function CustomNotionCalendar() {
                   <div className="flex justify-end pt-1 shrink-0">
                     <button
                       type="submit"
-                      disabled={isLoading}
+                      disabled={isMemoLoading}
                       className="bg-[#8CA5FF] hover:bg-blue-600 text-white px-3 py-1 rounded font-bold text-xs transition-colors disabled:opacity-50"
                     >
                       저장
@@ -1235,7 +1413,6 @@ export default function CustomNotionCalendar() {
                   </div>
                 </form>
               ) : memoMode === 'edit' ? (
-                /* 메모 수정 화면 */
                 <form onSubmit={handleUpdateMemo} className="flex flex-col h-full space-y-2">
                   <div className="flex justify-between items-center border-b border-gray-200 pb-1 shrink-0">
                     <span className="font-black text-sm text-black">메모 수정</span>
@@ -1274,12 +1451,11 @@ export default function CustomNotionCalendar() {
                     />
                   </div>
                 
-                  {/* 메모 수정 하단 버튼 */}
                   <div className="flex justify-between items-center pt-1 shrink-0">
                     <button
                       type="button"
-                      disabled={!canEditCalendar || isLocked}
                       onClick={handleDeleteMemo}
+                      disabled={isMemoLoading}
                       className="text-red-500 hover:text-red-700 disabled:opacity-30 disabled:cursor-not-allowed font-bold text-xs transition-colors px-1 py-1"
                     >
                       삭제
@@ -1294,6 +1470,7 @@ export default function CustomNotionCalendar() {
                       </button>
                       <button
                         type="submit"
+                        disabled={isMemoLoading}
                         className="bg-[#8CA5FF] hover:bg-blue-600 text-white px-3 py-1 rounded font-bold text-xs transition-colors"
                       >
                         저장
@@ -1302,7 +1479,6 @@ export default function CustomNotionCalendar() {
                   </div>
                 </form>
               ) : memoMode === 'detail' && selectedMemo ? (
-                /* 메모 상세 보기 화면 */
                 <div className="flex flex-col h-full space-y-2">
                   <div className="flex justify-between items-center border-b border-gray-400 pb-1 shrink-0">
                     <span className="font-black text-sm text-black truncate pr-2">{selectedMemo.title}</span>
@@ -1311,16 +1487,17 @@ export default function CustomNotionCalendar() {
                         type="button"
                         disabled={!canEditCalendar || isLocked}
                         onClick={() => {
-                          if (!canEditCalendar) return;
-
-                          if (isLocked) {
-                            alert("잠금 상태에서는 메모를 수정할 수 없습니다.");
-                            return;
-                          }
+                          if (!canEditCalendar || isLocked) return;
                           handleOpenEditMemo();
                         }}
                         className="p-1 hover:bg-gray-400/50 disabled:hover:bg-transparent disabled:opacity-40 disabled:cursor-not-allowed rounded-full text-black transition-colors"
-                        title={isLocked ? "잠금 상태에서는 수정할 수 없습니다" : "수정"}
+                        title={
+                          isLocked
+                            ? "잠금 상태에서는 메모를 수정할 수 없습니다"
+                            : !canEditCalendar
+                              ? "수정 권한이 없습니다"
+                              : "메모 수정"
+                        }
                       >
                         <Edit3 className="w-4 h-4" />
                       </button>
@@ -1345,7 +1522,6 @@ export default function CustomNotionCalendar() {
                   </div>
                 </div>
               ) : (
-                /* 메모 목록 화면 */
                 <div className="flex flex-col h-full">
                   <div className="flex justify-between items-center mb-2 shrink-0">
                     <h3 className="font-black text-xl text-black">메모</h3>
@@ -1353,18 +1529,19 @@ export default function CustomNotionCalendar() {
                       type="button"
                       disabled={!canEditCalendar || isLocked}
                       onClick={() => {
-                        if (!canEditCalendar) return;
-
-                        if (isLocked) {
-                          alert("잠금 상태에서는 메모를 작성할 수 없습니다.");
-                          return;
-                        }
+                        if (!canEditCalendar || isLocked) return;
                         setMemoTitle('');
                         setMemoContent('');
                         setMemoMode('write');
                       }}
                       className="p-1 hover:bg-gray-400/50 disabled:hover:bg-transparent disabled:opacity-40 disabled:cursor-not-allowed rounded-full text-black transition-colors"
-                      title={!canEditCalendar ? "읽기 전용 권한입니다" : isLocked ? "잠금 상태에서는 작성할 수 없습니다" : "메모 작성"}
+                      title={
+                        isLocked
+                          ? "잠금 상태에서는 메모를 작성할 수 없습니다"
+                          : !canEditCalendar
+                            ? "수정 권한이 없습니다"
+                            : "메모 작성"
+                      }
                     >
                       <Plus className="w-5 h-5" />
                     </button>
@@ -1423,7 +1600,7 @@ export default function CustomNotionCalendar() {
               {['일', '월', '화', '수', '목', '금', '토'].map((d) => (
                 <span key={d} className="text-xs font-bold text-gray-400">{d}</span>
               ))}
-              {calendarDays.map((item) => {
+              {calendarDays.map((item, idx) => {
                 const isSelected = currentUser 
                   ? allAvailabilities.some((a) => a.user_id === currentUser.id && a.date_str === item.dateStr)
                   : false;
@@ -1431,7 +1608,7 @@ export default function CustomNotionCalendar() {
                 if (!item.isCurrentMonth) {
                   return (
                     <div 
-                      key={item.dateStr} 
+                      key={`${item.dateStr}-${idx}`} 
                       className="h-9 rounded-lg text-xs font-bold text-gray-300 flex items-center justify-center pointer-events-none"
                     >
                       {item.dayNumber}
@@ -1441,9 +1618,10 @@ export default function CustomNotionCalendar() {
 
                 return (
                   <button
-                    key={item.dateStr}
+                    key={`${item.dateStr}-${idx}`}
+                    disabled={pendingAvailabilityDates.includes(item.dateStr)}
                     onClick={() => toggleAvailableDate(item.dateStr)}
-                    className={`h-9 rounded-lg text-xs font-bold transition-all flex items-center justify-center ${
+                    className={`h-9 rounded-lg text-xs font-bold transition-all flex items-center justify-center disabled:opacity-50 disabled:cursor-wait ${
                       isSelected
                         ? 'bg-[#8CA5FF] text-white shadow-xs scale-105'
                         : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
@@ -1536,13 +1714,17 @@ export default function CustomNotionCalendar() {
             <div className="pt-1 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setIsAddModalOpen(false)}
+                onClick={() => {
+                  resetAddModalForm();
+                  setIsAddModalOpen(false);
+                }}
                 className="px-3 py-1.5 rounded-lg text-gray-600 font-bold text-sm hover:bg-gray-100 transition-colors"
               >
                 취소
               </button>
               <button
                 type="submit"
+                disabled={isEventLoading}
                 className="bg-[#8CA5FF] hover:bg-blue-600 text-white px-4 py-1.5 rounded-lg font-bold text-sm shadow-md transition-colors"
               >
                 추가
@@ -1568,6 +1750,7 @@ export default function CustomNotionCalendar() {
                 <label className="text-xs font-bold text-gray-700">일정 제목</label>
                 <input 
                   type="text" 
+                  disabled={!canEditCalendar || isLocked}
                   value={editTitle}
                   onChange={(e) => setEditTitle(e.target.value)}
                   className="w-full px-3 py-2 mt-1 rounded-lg border border-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400 text-sm"
@@ -1579,6 +1762,7 @@ export default function CustomNotionCalendar() {
                   <label className="text-xs font-bold text-gray-700">시작일</label>
                   <input 
                     type="date" 
+                    disabled={!canEditCalendar || isLocked}
                     value={editStartDate}
                     onChange={(e) => setEditStartDate(e.target.value)}
                     className="w-full px-2.5 py-1.5 mt-1 rounded-lg border border-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400 text-xs"
@@ -1588,6 +1772,7 @@ export default function CustomNotionCalendar() {
                   <label className="text-xs font-bold text-gray-700">종료일</label>
                   <input 
                     type="date" 
+                    disabled={!canEditCalendar || isLocked}
                     value={editEndDate}
                     onChange={(e) => setEditEndDate(e.target.value)}
                     className="w-full px-2.5 py-1.5 mt-1 rounded-lg border border-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400 text-xs"
@@ -1602,6 +1787,7 @@ export default function CustomNotionCalendar() {
                     <button
                       key={c}
                       type="button"
+                      disabled={!canEditCalendar || isLocked}
                       onClick={() => setEditColor(c)}
                       style={{ backgroundColor: c }}
                       className={`w-6 h-6 rounded-full flex items-center justify-center transition-transform ${
@@ -1619,7 +1805,15 @@ export default function CustomNotionCalendar() {
               <button
                 type="button"
                 onClick={handleDeleteEvent}
-                className="px-3 py-1.5 rounded-lg text-red-500 hover:bg-red-50 font-bold text-sm transition-colors flex items-center gap-1"
+                disabled={!canEditCalendar || isLocked || isEventLoading}
+                className="px-3 py-1.5 rounded-lg text-red-500 hover:bg-red-50 font-bold text-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                title={
+                  isLocked
+                    ? "잠금 상태에서는 삭제할 수 없습니다"
+                    : !canEditCalendar
+                      ? "수정 권한이 없습니다"
+                      : "일정 삭제"
+                }
               >
                 <span>삭제</span>
               </button>
@@ -1634,7 +1828,15 @@ export default function CustomNotionCalendar() {
                 </button>
                 <button
                   type="submit"
-                  className="bg-[#8CA5FF] hover:bg-blue-600 text-white px-4 py-1.5 rounded-lg font-bold text-sm shadow-md transition-colors"
+                  disabled={!canEditCalendar || isLocked || isEventLoading}
+                  className="bg-[#8CA5FF] hover:bg-blue-600 text-white px-4 py-1.5 rounded-lg font-bold text-sm shadow-md transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-[#8CA5FF]"
+                  title={
+                    isLocked
+                      ? "잠금 상태에서는 수정할 수 없습니다"
+                      : !canEditCalendar
+                        ? "수정 권한이 없습니다"
+                        : "일정 저장"
+                  }
                 >
                   저장
                 </button>
@@ -1643,7 +1845,23 @@ export default function CustomNotionCalendar() {
           </form>
         </div>
       )}
-
+      
+      {/* AI 일정 비서 */}
+      <AiScheduleAssistant
+        open={isAiAssistantOpen}
+        onClose={() => setIsAiAssistantOpen(false)}
+        calendarId={calendarId}
+        currentUserId={currentUser?.id}
+        events={events}
+        colorOptions={COLOR_OPTIONS}
+        teamMembers={teamMembers}
+        allAvailabilities={allAvailabilities}
+        canEdit={canEditCalendar && !isLocked}
+        initialDate={selectedDate}
+        viewYear={year}
+        viewMonth={month}
+        onEventsCreated={handleAiEventsCreated}
+      />
     </div>
   );
 }
