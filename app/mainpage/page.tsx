@@ -68,7 +68,7 @@ export default function MainPage() {
   const router = useRouter();
 
   async function handleLogout() {
-    const { error } = await supabase.auth.signOut();
+    const { error } = await supabase.auth.signOut({ scope: "local", });
     if (error) {
       console.error("로그아웃 오류:", error);
       alert("로그아웃 중 오류가 발생했습니다.");
