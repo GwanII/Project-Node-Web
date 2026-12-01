@@ -95,7 +95,7 @@ function ShareSlideInner() {
   useEffect(() => {
     let alive = true;
     // documents 에 이 줄이 있어야 편집 상태를 저장할 수 있다.
-    Promise.all([getMyIdentity(), loadDocument(deckId, projectId)]).then(([found]) => {
+    Promise.all([getMyIdentity(projectId), loadDocument(deckId, projectId)]).then(([found]) => {
       if (!alive) return;
       setMe(found);
       setIsReady(true);

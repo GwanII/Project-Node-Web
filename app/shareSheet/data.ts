@@ -121,15 +121,6 @@ interface SheetItemRow {
 export const CURRENT_USER = "박성빈";
 
 /**
- * 팀장 이름.
- *
- * 손님(로그인 안 한 사람)의 편집 요청을 수락할 수 있는 사람이다.
- * 로그인 계정에 저장된 이름이 이 값과 똑같아야 팀장으로 인정된다.
- * 팀장이 바뀌거나 계정 이름이 달라지면 이 한 줄만 고치면 된다.
- */
-export const TEAM_LEADER = "박기완";
-
-/**
  * 팀원 명단.
  *
  * 아직 팀원 테이블이 없어서 고정 목록을 쓴다. 누가 "지금 접속 중"인지는
@@ -163,6 +154,12 @@ export interface MyIdentity {
   isLoggedIn: boolean;
   /** 팀장인지. 팀장만 손님의 편집 요청을 수락할 수 있다. */
   isLeader: boolean;
+  /**
+   * 이 프로젝트 팀장의 이름. 안내 문구에 쓴다.
+   * 손님에게도 알려 준다. 누구에게 요청하는 것인지 보여야 하기 때문이다.
+   * 알아내지 못하면 null 이다.
+   */
+  leaderName: string | null;
 }
 
 /** 손님 이름을 브라우저에 적어 두는 칸 이름. */
@@ -202,6 +199,75 @@ function getGuestName(): string {
   return created;
 }
 
+/** 팀장 판정 결과. */
+interface Leadership {
+  isLeader: boolean;
+  leaderName: string | null;
+}
+
+/**
+ * 이 프로젝트에서 내가 팀장인지 알아낸다.
+ *
+ * 전에는 "이름이 박기완이면 팀장" 이었다. 두 가지가 문제였다.
+ *   · 프로필에서 이름만 바꾸면 남의 팀장 자리를 가져갈 수 있었다.
+ *   · 다른 팀의 프로젝트에서는 아예 맞지 않았다.
+ *
+ * 이제 project_members.role 을 본다. 값은 '팀장' 아니면 '팀원' 둘뿐이다.
+ * 찾을 때 이름이 아니라 user_id 를 쓰는 것이 핵심이다. 그래야 이름을 바꿔도
+ * 팀장이 되지 않는다. 계정이 연결되지 않은 줄(user_id 가 빈 줄)은 누가
+ * 로그인한 것인지 증명하지 못하므로 팀장 판정에 쓰지 않는다.
+ *
+ * 멤버가 아직 등록되지 않은 프로젝트도 있다. 그럴 때는 프로젝트를 만든
+ * 사람을 팀장으로 본다. 그러지 않으면 수락해 줄 사람이 아무도 없게 된다.
+ *
+ * project_members 는 RLS 때문에 그 프로젝트 멤버에게만 읽힌다. 손님에게는
+ * 빈 목록이 오므로 아래 projectdata 쪽(누구나 읽을 수 있다)으로 떨어진다.
+ */
+async function resolveLeadership(
+  projectId: string | null,
+  userId: string | null
+): Promise<Leadership> {
+  if (!projectId) return { isLeader: false, leaderName: null };
+
+  try {
+    const { data } = await supabase
+      .from("project_members")
+      .select("user_id, name, role")
+      .eq("project_id", projectId);
+
+    const members = (data ?? []) as Array<{
+      user_id: string | null;
+      name: string | null;
+      role: string | null;
+    }>;
+
+    const leaders = members.filter((m) => m.role === "팀장");
+    const leaderName = leaders.find((m) => m.name?.trim())?.name?.trim() ?? null;
+    const identified = leaders.find((m) => m.user_id);
+
+    if (identified) {
+      // 팀장이 누구인지 분명하다. 내가 그 사람이 아니면 팀장이 아니다.
+      return { isLeader: identified.user_id === userId, leaderName };
+    }
+
+    // 명단에 팀장이 없거나, 있어도 계정이 연결돼 있지 않다.
+    const { data: ownerRow } = await supabase
+      .from("projectdata")
+      .select("user_id, user_name")
+      .eq("id", projectId)
+      .maybeSingle();
+    const owner = ownerRow as { user_id: string | null; user_name: string | null } | null;
+
+    return {
+      isLeader: Boolean(owner?.user_id) && owner?.user_id === userId,
+      leaderName: leaderName ?? owner?.user_name?.trim() ?? null,
+    };
+  } catch {
+    // 팀장을 못 알아내도 화면은 돌아가야 한다. 다만 수락은 아무도 못 한다.
+    return { isLeader: false, leaderName: null };
+  }
+}
+
 /**
  * 지금 화면을 보고 있는 사람이 누구인지 알아낸다.
  *
@@ -214,24 +280,33 @@ function getGuestName(): string {
  * ① 을 맨 위에 둔 이유: 지금은 profiles 에 행이 없어서 ② 로 떨어지지만,
  * 나중에 행이 생기면 이 코드를 고치지 않아도 알아서 ① 을 쓰게 된다.
  */
-export async function getMyIdentity(): Promise<MyIdentity> {
+export async function getMyIdentity(
+  /** 팀장은 프로젝트마다 다르다. 프로젝트를 모르면 팀장 판정을 하지 않는다. */
+  projectId: string | null = null
+): Promise<MyIdentity> {
   const asGuest: MyIdentity = {
     name: getGuestName(),
     isLoggedIn: false,
     isLeader: false,
+    leaderName: null,
   };
-
-  /** 로그인한 사람의 이름이 정해지면 팀장인지까지 같이 판단해서 넘긴다. */
-  const asMember = (name: string): MyIdentity => ({
-    name,
-    isLoggedIn: true,
-    isLeader: name === TEAM_LEADER,
-  });
 
   try {
     const { data } = await supabase.auth.getUser();
     const user = data.user;
-    if (!user) return asGuest;
+
+    // 팀장이 누구인지는 손님에게도 알려 준다. 요청 안내 문구에 이름이 들어간다.
+    const leadership = await resolveLeadership(projectId, user?.id ?? null);
+
+    /** 로그인한 사람의 이름이 정해지면 팀장 판정까지 같이 넘긴다. */
+    const asMember = (name: string): MyIdentity => ({
+      name,
+      isLoggedIn: true,
+      isLeader: leadership.isLeader,
+      leaderName: leadership.leaderName,
+    });
+
+    if (!user) return { ...asGuest, leaderName: leadership.leaderName };
 
     // ① 프로필에 저장된 이름
     const { data: profile } = await supabase
@@ -254,7 +329,7 @@ export async function getMyIdentity(): Promise<MyIdentity> {
     if (emailName) return asMember(emailName);
 
     // 로그인은 됐는데 이름이 될 만한 게 하나도 없는 경우
-    return { ...asGuest, isLoggedIn: true };
+    return { ...asGuest, isLoggedIn: true, leaderName: leadership.leaderName };
   } catch {
     // 로그인 확인이 실패해도 화면은 그대로 돌아가야 한다.
     return asGuest;
@@ -410,6 +485,46 @@ function documentToRow(doc: SheetDocument, updatedAt: string): DocumentRow {
   };
 }
 
+/**
+ * project_id 칼럼이 없는 DB 에서도 문서가 저장되게 한다.
+ *
+ * documents 에 project_id 를 더하는 마이그레이션이 아직 적용되지 않은 DB 가 있다.
+ * 그런 DB 에 project_id 를 보내면 저장 자체가 실패한다. 그러면 실시간 편집은
+ * 되는데 새로고침하면 내용이 날아간다. 그래서 "그런 칼럼 없다"는 오류가 오면
+ * 그 칸만 빼고 한 번 더 시도한다.
+ *
+ * 프로젝트 구분은 문서 id(`<프로젝트id>:sheet`)로 이미 되어 있으므로, 이 칸이
+ * 빠져도 프로젝트끼리 내용이 섞이지는 않는다. 칼럼이 생기면 첫 시도가 그냥
+ * 성공하니, 마이그레이션이 적용된 뒤에 이 코드를 되돌릴 필요는 없다.
+ */
+function shouldRetryWithoutProjectId(
+  error: { code?: string; message?: string } | null,
+  row: DocumentRow
+): boolean {
+  if (!error || row.project_id === undefined) return false;
+  // PostgREST 는 없는 칼럼을 보내면 PGRST204 를 준다.
+  // project_id 를 짚은 오류만 다시 시도한다. 다른 오류에 휩쓸리면 안 된다.
+  return error.code === "PGRST204" && (error.message ?? "").includes("project_id");
+}
+
+function stripProjectId(row: DocumentRow): DocumentRow {
+  const copy = { ...row };
+  delete copy.project_id;
+  return copy;
+}
+
+async function insertDocumentRow(row: DocumentRow) {
+  const first = await supabase.from("documents").insert(row);
+  if (!shouldRetryWithoutProjectId(first.error, row)) return first;
+  return supabase.from("documents").insert(stripProjectId(row));
+}
+
+async function upsertDocumentRow(row: DocumentRow) {
+  const first = await supabase.from("documents").upsert(row, { onConflict: "id" });
+  if (!shouldRetryWithoutProjectId(first.error, row)) return first;
+  return supabase.from("documents").upsert(stripProjectId(row), { onConflict: "id" });
+}
+
 // ---------------------------------------------------------------------------
 // 문서
 // ---------------------------------------------------------------------------
@@ -448,9 +563,9 @@ export async function loadDocument(
   if (data) return rowToDocument(data as DocumentRow);
 
   // 처음 여는 경우: 기본 문서를 만들어 둔다.
-  const { error: insertError } = await supabase
-    .from("documents")
-    .insert(documentToRow(fallback, fallback.updatedAt));
+  const { error: insertError } = await insertDocumentRow(
+    documentToRow(fallback, fallback.updatedAt)
+  );
 
   if (insertError) {
     console.error("[shareSheet] 기본 문서 생성 실패:", insertError.message);
@@ -465,9 +580,7 @@ export async function loadDocument(
 export async function saveDocument(doc: SheetDocument): Promise<SheetDocument> {
   const updatedAt = new Date().toISOString();
 
-  const { error } = await supabase
-    .from("documents")
-    .upsert(documentToRow(doc, updatedAt), { onConflict: "id" });
+  const { error } = await upsertDocumentRow(documentToRow(doc, updatedAt));
 
   if (error) {
     console.error("[shareSheet] 문서 저장 실패:", error.message);

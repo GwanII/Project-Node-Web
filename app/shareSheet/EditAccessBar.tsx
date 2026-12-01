@@ -3,7 +3,7 @@
 import React from "react";
 import { Eye, Check, X, Hourglass } from "lucide-react";
 
-import { TEAM_LEADER, type MyIdentity } from "./data";
+import { type MyIdentity } from "./data";
 import type { EditAccess } from "./useEditAccess";
 
 /**
@@ -26,6 +26,9 @@ interface EditAccessBarProps {
 export default function EditAccessBar({ me, access, what }: EditAccessBarProps) {
   // 로그인 확인이 끝나기 전에는 아무것도 보여주지 않는다. 깜빡여서 눈에 거슬린다.
   if (!me) return null;
+
+  // 팀장 이름을 모를 수도 있다(손님이거나 아직 등록 전). 그럴 때는 "팀장" 이라고 쓴다.
+  const leaderLabel = me.leaderName ? `${me.leaderName} 님` : "팀장";
 
   // --- 팀장: 들어온 요청 처리 -------------------------------------------
   if (me.isLeader && access.pending.length > 0) {
@@ -71,7 +74,7 @@ export default function EditAccessBar({ me, access, what }: EditAccessBarProps) 
       <div className="flex items-center justify-center gap-2 bg-amber-50 border-b border-amber-200 text-amber-800 text-xs font-bold py-2">
         <Hourglass className="w-3.5 h-3.5" />
         <span>
-          편집 요청을 보냈습니다. {TEAM_LEADER} 님이 수락하면 바로 고칠 수 있습니다.
+          편집 요청을 보냈습니다. {leaderLabel}이 수락하면 바로 고칠 수 있습니다.
         </span>
       </div>
     );
@@ -95,7 +98,7 @@ export default function EditAccessBar({ me, access, what }: EditAccessBarProps) 
         type="button"
         onClick={access.requestEdit}
         className="px-2.5 py-1 rounded-full border border-[#8CA5FF] text-[#4457B4] font-bold hover:bg-[#EEF2FF] transition-colors"
-        title={`${TEAM_LEADER} 님에게 이 ${what}를 고칠 수 있게 해 달라고 요청합니다`}
+        title={`${leaderLabel}에게 이 ${what}를 고칠 수 있게 해 달라고 요청합니다`}
       >
         편집 요청
       </button>
